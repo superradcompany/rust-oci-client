@@ -359,7 +359,11 @@ impl TryFrom<ClientConfig> for Client {
             client_builder = client_builder.connect_timeout(timeout);
         }
 
-        client_builder = client_builder.user_agent(config.user_agent);
+        let user_agent = config
+            .user_agent_override
+            .as_deref()
+            .unwrap_or(config.user_agent);
+        client_builder = client_builder.user_agent(user_agent);
 
         if let Some(proxy_addr) = &config.https_proxy {
             let no_proxy = config
@@ -2604,6 +2608,11 @@ pub struct ClientConfig {
     /// This defaults to `oci-client/<version>` where `<version>` is the crate version.
     pub user_agent: &'static str,
 
+    /// Dynamically override `user_agent` without requiring a `'static` string.
+    ///
+    /// When `Some`, takes precedence over [`Self::user_agent`]. Defaults to `None`.
+    pub user_agent_override: Option<String>,
+
     /// Set the `HTTPS PROXY` used by the client.
     ///
     /// This defaults to `None`.
@@ -2637,6 +2646,7 @@ impl Default for ClientConfig {
             read_timeout: None,
             connect_timeout: None,
             user_agent: DEFAULT_USER_AGENT,
+            user_agent_override: None,
             https_proxy: None,
             http_proxy: None,
             no_proxy: None,
@@ -4835,5 +4845,60 @@ mod test {
             "expected empty referrers index, got {:?}",
             index.manifests
         );
+    }
+
+    #[tokio::test]
+    async fn test_user_agent_override_precedence_and_validation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn capture_user_agent(config: ClientConfig) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                req
+            });
+
+            let client = Client::try_from(config).unwrap();
+            let _ = client
+                .client
+                .get(format!("http://{addr}/v2/"))
+                .send()
+                .await
+                .unwrap();
+
+            let req = server.await.unwrap();
+            req.lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("user-agent")
+                        .then(|| value.trim().to_string())
+                })
+                .expect("expected user-agent header on request")
+        }
+
+        let default_ua = capture_user_agent(ClientConfig::default()).await;
+        assert_eq!(default_ua, DEFAULT_USER_AGENT);
+
+        let override_ua = capture_user_agent(ClientConfig {
+            user_agent: "static-agent/1.0",
+            user_agent_override: Some("dynamic-agent/2.0".to_string()),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(override_ua, "dynamic-agent/2.0");
+
+        let invalid = Client::try_from(ClientConfig {
+            user_agent_override: Some("bad\r\nagent".to_string()),
+            ..Default::default()
+        });
+        assert!(invalid.is_err());
     }
 }
