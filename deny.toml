@@ -1,6 +1,8 @@
 [advisories]
 ignore = [
     { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is no longer maintained. This is a dependency of oci-spec crate" },
+    { id = "RUSTSEC-2026-0440", reason = "Maintenance-only advisory for astral-tokio-tar, a transitive dev dependency of testcontainers 0.28" },
+    { id = "RUSTSEC-2026-0543", reason = "Maintenance-only advisory for chrono, retained in the v0.18 backport branch" },
 ]
 
 [licenses]
